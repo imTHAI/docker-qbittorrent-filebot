@@ -111,3 +111,33 @@ docker run -d –name='qbittorrent-filebot'
 ```
 
 Note: This example uses a custom network configuration. Adjust according to your needs. 🛠️
+
+### Docker Compose
+
+Works with any Compose setup, including the built-in Compose support of unRAID 8.
+
+```yaml
+services:
+  qbittorrent-filebot:
+    image: imthai/qbittorrent-filebot:latest
+    container_name: qbittorrent-filebot
+    restart: unless-stopped
+    environment:
+      - TZ=Europe/Paris
+      - PUID=99
+      - PGID=100
+      - FILEBOT_ACTION=copy
+      - FILEBOT_LANG=en
+      - MOVIE_FORMAT={plex}
+      - SERIE_FORMAT={plex}
+    volumes:
+      - /mnt/user/appdata/qbittorrent-filebot:/data
+      - /mnt/user/downloads:/downloads
+      - /mnt/user/media:/media
+    ports:
+      - 8080:8080
+      - 6881:6881/tcp
+      - 6881:6881/udp
+```
+
+For `move` or `hardlink`, replace the `/downloads` and `/media` mounts with a single one (e.g. `/mnt/user:/onemount`), as described in [Important Notes](#important-notes).
