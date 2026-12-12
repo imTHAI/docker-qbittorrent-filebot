@@ -24,63 +24,108 @@ jobs:
           # Track userdocs/qbittorrent-nox-static (actual binary source) rather than
           # qbittorrent/qBittorrent — avoids builds where qbt releases but the static
           # binary isn't yet available, producing an image with the previous version.
-          # Tag format: "release-5.2.2_v2.0.13" -> "v5.2.2"
+          #
+          # The binary is static, so libtorrent is baked in: the full tag
+          # ("release-5.3.1_v2.1.3") is what identifies a build. Comparing only the
+          # qBittorrent part missed libtorrent-only rebuilds (5.3.0_v2.1.2 -> 5.3.0_v2.1.3).
+          # Watching arvidn/libtorrent directly would be useless: a new libtorrent only
+          # reaches us once userdocs ships a binary built against it.
+          #
+          # userdocs publishes one release per libtorrent branch (2.1.x, 2.0.x, 1.2.x);
+          # only the 2.1.x one is flagged "Latest", the others are pre-releases, and
+          # `gh release view` without a tag returns the "Latest" one.
           RAW_TAG=$(gh release view --repo userdocs/qbittorrent-nox-static --json tagName -q .tagName)
-          if [ -z "$RAW_TAG" ] || [ "$RAW_TAG" = "null" ]; then
-            echo "Failed to resolve upstream tag"
+          if ! [[ "$RAW_TAG" =~ ^release-([0-9.]+)_v([0-9.]+)$ ]]; then
+            echo "Unexpected upstream tag: '$RAW_TAG'"
             exit 1
           fi
-          TAG=$(echo "$RAW_TAG" | sed 's/release-\([0-9.]*\)_.*/v\1/')
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          QBT="${BASH_REMATCH[1]}"
+          LT="${BASH_REMATCH[2]}"
+          echo "Upstream: qBittorrent $QBT, libtorrent $LT"
+          {
+            echo "release=$RAW_TAG"
+            echo "tag=v$QBT"
+            echo "libtorrent=$LT"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Get last built version
         id: cache
         run: |
           if [ -f .last-version ]; then
-            echo "tag=$(cat .last-version)" >> $GITHUB_OUTPUT
+            echo "release=$(cat .last-version)" >> "$GITHUB_OUTPUT"
           else
-            echo "tag=none" >> $GITHUB_OUTPUT
+            echo "release=none" >> "$GITHUB_OUTPUT"
           fi
 
       # MODIFICATION 1 : Installer QEMU pour émuler l'ARM64 pendant le build
       - name: Set up QEMU
-        if: steps.upstream.outputs.tag != steps.cache.outputs.tag || github.event_name == 'workflow_dispatch'
+        if: steps.upstream.outputs.release != steps.cache.outputs.release || github.event_name == 'workflow_dispatch'
         uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
-        if: steps.upstream.outputs.tag != steps.cache.outputs.tag || github.event_name == 'workflow_dispatch'
+        if: steps.upstream.outputs.release != steps.cache.outputs.release || github.event_name == 'workflow_dispatch'
         uses: docker/setup-buildx-action@v3
 
       - name: Login to Docker Hub
-        if: steps.upstream.outputs.tag != steps.cache.outputs.tag || github.event_name == 'workflow_dispatch'
+        if: steps.upstream.outputs.release != steps.cache.outputs.release || github.event_name == 'workflow_dispatch'
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_PASSWORD }}
 
       - name: Build and Push
-        if: steps.upstream.outputs.tag != steps.cache.outputs.tag || github.event_name == 'workflow_dispatch'
+        if: steps.upstream.outputs.release != steps.cache.outputs.release || github.event_name == 'workflow_dispatch'
         uses: docker/build-push-action@v6
         with:
           context: .
           push: true
           platforms: linux/amd64,linux/arm64
-          # QBT_VERSION busts the builder layer cache when the version changes,
-          # ensuring the binary is re-downloaded rather than served from GHA cache.
+          # QBT_RELEASE pins the download to the exact release checked above (no race
+          # with a release published mid-run) and busts the builder layer cache when it
+          # changes, so the binary is re-downloaded rather than served from GHA cache.
           build-args: |
-            QBT_VERSION=${{ steps.upstream.outputs.tag }}
+            QBT_RELEASE=${{ steps.upstream.outputs.release }}
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/qbittorrent-filebot:latest
             ${{ secrets.DOCKERHUB_USERNAME }}/qbittorrent-filebot:${{ steps.upstream.outputs.tag }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/qbittorrent-filebot:${{ steps.upstream.outputs.tag }}-libtorrent${{ steps.upstream.outputs.libtorrent }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Update cached version
-        if: steps.upstream.outputs.tag != steps.cache.outputs.tag
+        if: steps.upstream.outputs.release != steps.cache.outputs.release
         run: |
-          echo "${{ steps.upstream.outputs.tag }}" > .last-version
+          echo "${{ steps.upstream.outputs.release }}" > .last-version
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add .last-version
-          git commit -m "chore: bump last built version to ${{ steps.upstream.outputs.tag }}"
+          git commit -m "chore: bump last built version to qBittorrent ${{ steps.upstream.outputs.tag }} / libtorrent ${{ steps.upstream.outputs.libtorrent }}"
+          git push
+
+      # Keeps the <Changes> section of the unRAID template in sync without manual
+      # edits. Runs after .last-version is pushed: if this fails, the image is
+      # already out and the job's failure e-mail is the cue to add the entry by hand
+      # (rerunning won't redo it, since the versions now match).
+      # Auth: deploy key with write access on imTHAI/unraid-templates only.
+      - name: Checkout unRAID templates
+        if: steps.upstream.outputs.release != steps.cache.outputs.release
+        uses: actions/checkout@v4
+        with:
+          repository: imTHAI/unraid-templates
+          ssh-key: ${{ secrets.TEMPLATES_DEPLOY_KEY }}
+          path: unraid-templates
+
+      - name: Add changelog entry to the unRAID template
+        if: steps.upstream.outputs.release != steps.cache.outputs.release
+        env:
+          OLD_RELEASE: ${{ steps.cache.outputs.release }}
+          NEW_RELEASE: ${{ steps.upstream.outputs.release }}
+          TEMPLATE_XML: unraid-templates/qbittorrent-filebot/qbittorrent-filebot.xml
+        run: |
+          python3 .github/scripts/template-changelog.py
+          cd unraid-templates
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add qbittorrent-filebot/qbittorrent-filebot.xml
+          git commit -m "docs(qbittorrent-filebot): changelog for qBittorrent ${{ steps.upstream.outputs.tag }} / libtorrent ${{ steps.upstream.outputs.libtorrent }}"
           git push

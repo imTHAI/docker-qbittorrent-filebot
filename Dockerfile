@@ -13,8 +13,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Target architecture automatically injected by Docker Buildx (amd64, arm64, etc.)
 ARG TARGETARCH
-# Version passed by the workflow to bust this layer's cache on each new release
-ARG QBT_VERSION
+# Exact userdocs release tag (e.g. release-5.3.1_v2.1.3) passed by the workflow; also
+# busts this layer's cache on each new release. Empty (local build) = latest release.
+ARG QBT_RELEASE
 
 # Download the latest static qBittorrent binary (Self-contained, no dependencies needed)
 # Uses the releases/latest/download redirect rather than api.github.com: unauthenticated
@@ -27,7 +28,11 @@ RUN if [ "$TARGETARCH" = "amd64" ]; then \
         echo "❌ Error: Unsupported architecture: $TARGETARCH" && exit 1; \
     fi && \
     \
-    BINARY_URL="https://github.com/userdocs/qbittorrent-nox-static/releases/latest/download/${ARCH_TAG}-qbittorrent-nox" && \
+    if [ -n "$QBT_RELEASE" ]; then \
+        BINARY_URL="https://github.com/userdocs/qbittorrent-nox-static/releases/download/${QBT_RELEASE}/${ARCH_TAG}-qbittorrent-nox"; \
+    else \
+        BINARY_URL="https://github.com/userdocs/qbittorrent-nox-static/releases/latest/download/${ARCH_TAG}-qbittorrent-nox"; \
+    fi && \
     echo "⬇️ Downloading qBittorrent-nox from: $BINARY_URL" && \
     curl -fSL --retry 5 --retry-all-errors "$BINARY_URL" -o /qbittorrent-nox && \
     chmod +x /qbittorrent-nox
