@@ -38,8 +38,10 @@ RUN if [ "$TARGETARCH" = "amd64" ]; then \
     chmod +x /qbittorrent-nox
 
 # Download and extract the latest FileBot portable version
+# Multi-digit components (e.g. 5.10.0) need [0-9]+ and a version sort:
+# a lexical sort would rank 5.10.x below 5.9.x.
 RUN mkdir -p /opt/filebot && \
-    FILEBOT_VER=$(curl -s https://get.filebot.net/filebot/ | grep -o "FileBot_[0-9].[0-9].[0-9]" | sort | tail -n1) && \
+    FILEBOT_VER=$(curl -s https://get.filebot.net/filebot/ | grep -oE "FileBot_[0-9]+\.[0-9]+\.[0-9]+" | sort -V | tail -n1) && \
     curl -fSL "https://get.filebot.net/filebot/${FILEBOT_VER}/${FILEBOT_VER}-portable.tar.xz" -o /tmp/filebot.tar.xz && \
     tar -xJf /tmp/filebot.tar.xz -C /opt/filebot && \
     rm /tmp/filebot.tar.xz
