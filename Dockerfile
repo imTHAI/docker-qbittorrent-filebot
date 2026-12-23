@@ -40,8 +40,15 @@ RUN if [ "$TARGETARCH" = "amd64" ]; then \
 # Download and extract the latest FileBot portable version
 # Multi-digit components (e.g. 5.10.0) need [0-9]+ and a version sort:
 # a lexical sort would rank 5.10.x below 5.9.x.
+# FILEBOT_VERSION (e.g. 5.3.1) is passed by the workflow and busts this layer's cache
+# on each new release. Empty (local build) = latest release.
+ARG FILEBOT_VERSION
 RUN mkdir -p /opt/filebot && \
-    FILEBOT_VER=$(curl -s https://get.filebot.net/filebot/ | grep -oE "FileBot_[0-9]+\.[0-9]+\.[0-9]+" | sort -V | tail -n1) && \
+    if [ -n "$FILEBOT_VERSION" ]; then \
+        FILEBOT_VER="FileBot_${FILEBOT_VERSION}"; \
+    else \
+        FILEBOT_VER=$(curl -s https://get.filebot.net/filebot/ | grep -oE "FileBot_[0-9]+\.[0-9]+\.[0-9]+" | sort -V | tail -n1); \
+    fi && \
     curl -fSL "https://get.filebot.net/filebot/${FILEBOT_VER}/${FILEBOT_VER}-portable.tar.xz" -o /tmp/filebot.tar.xz && \
     tar -xJf /tmp/filebot.tar.xz -C /opt/filebot && \
     rm /tmp/filebot.tar.xz
@@ -62,7 +69,8 @@ RUN apk add --no-cache \
     mediainfo \
     curl \
     7zip \
-    glibc-locale-en
+    glibc-locale-en \
+    tzdata
 
 # Library compatibility: Create symlinks for FileBot (which expects Ubuntu paths)
 # and a legacy symlink for backward compatibility with older scripts
