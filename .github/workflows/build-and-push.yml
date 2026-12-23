@@ -48,33 +48,65 @@ jobs:
             echo "libtorrent=$LT"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Get last built version
+      - name: Get latest FileBot release
+        id: filebot
+        run: |
+          # Same source and version sort as the Dockerfile.
+          VERSION=$(curl -fsSL --retry 5 --retry-all-errors https://get.filebot.net/filebot/ \
+            | grep -oE "FileBot_[0-9]+\.[0-9]+\.[0-9]+" | sort -V | tail -n1 | sed 's/^FileBot_//')
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Unexpected FileBot version: '$VERSION'"
+            exit 1
+          fi
+          echo "Upstream: FileBot $VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Get last built versions
         id: cache
         run: |
+          if [ -f .last-filebot-version ]; then
+            echo "filebot=$(cat .last-filebot-version)" >> "$GITHUB_OUTPUT"
+          else
+            echo "filebot=none" >> "$GITHUB_OUTPUT"
+          fi
           if [ -f .last-version ]; then
             echo "release=$(cat .last-version)" >> "$GITHUB_OUTPUT"
           else
             echo "release=none" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Check for new versions
+        id: check
+        env:
+          OLD_RELEASE: ${{ steps.cache.outputs.release }}
+          NEW_RELEASE: ${{ steps.upstream.outputs.release }}
+          OLD_FILEBOT: ${{ steps.cache.outputs.filebot }}
+          NEW_FILEBOT: ${{ steps.filebot.outputs.version }}
+        run: |
+          if [ "$NEW_RELEASE" != "$OLD_RELEASE" ] || [ "$NEW_FILEBOT" != "$OLD_FILEBOT" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
       # MODIFICATION 1 : Installer QEMU pour émuler l'ARM64 pendant le build
       - name: Set up QEMU
-        if: steps.upstream.outputs.release != steps.cache.outputs.release || github.event_name == 'workflow_dispatch'
+        if: steps.check.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
         uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
-        if: steps.upstream.outputs.release != steps.cache.outputs.release || github.event_name == 'workflow_dispatch'
+        if: steps.check.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
         uses: docker/setup-buildx-action@v3
 
       - name: Login to Docker Hub
-        if: steps.upstream.outputs.release != steps.cache.outputs.release || github.event_name == 'workflow_dispatch'
+        if: steps.check.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_PASSWORD }}
 
       - name: Build and Push
-        if: steps.upstream.outputs.release != steps.cache.outputs.release || github.event_name == 'workflow_dispatch'
+        if: steps.check.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -85,6 +117,7 @@ jobs:
           # changes, so the binary is re-downloaded rather than served from GHA cache.
           build-args: |
             QBT_RELEASE=${{ steps.upstream.outputs.release }}
+            FILEBOT_VERSION=${{ steps.filebot.outputs.version }}
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/qbittorrent-filebot:latest
             ${{ secrets.DOCKERHUB_USERNAME }}/qbittorrent-filebot:${{ steps.upstream.outputs.tag }}
@@ -93,13 +126,14 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Update cached version
-        if: steps.upstream.outputs.release != steps.cache.outputs.release
+        if: steps.check.outputs.changed == 'true'
         run: |
           echo "${{ steps.upstream.outputs.release }}" > .last-version
+          echo "${{ steps.filebot.outputs.version }}" > .last-filebot-version
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add .last-version
-          git commit -m "chore: bump last built version to qBittorrent ${{ steps.upstream.outputs.tag }} / libtorrent ${{ steps.upstream.outputs.libtorrent }}"
+          git add .last-version .last-filebot-version
+          git commit -m "chore: bump last built version to qBittorrent ${{ steps.upstream.outputs.tag }} / libtorrent ${{ steps.upstream.outputs.libtorrent }} / FileBot ${{ steps.filebot.outputs.version }}"
           git push
 
       # Keeps the <Changes> section of the unRAID template in sync without manual
@@ -108,7 +142,7 @@ jobs:
       # (rerunning won't redo it, since the versions now match).
       # Auth: deploy key with write access on imTHAI/unraid-templates only.
       - name: Checkout unRAID templates
-        if: steps.upstream.outputs.release != steps.cache.outputs.release
+        if: steps.check.outputs.changed == 'true'
         uses: actions/checkout@v4
         with:
           repository: imTHAI/unraid-templates
@@ -116,10 +150,12 @@ jobs:
           path: unraid-templates
 
       - name: Add changelog entry to the unRAID template
-        if: steps.upstream.outputs.release != steps.cache.outputs.release
+        if: steps.check.outputs.changed == 'true'
         env:
           OLD_RELEASE: ${{ steps.cache.outputs.release }}
           NEW_RELEASE: ${{ steps.upstream.outputs.release }}
+          OLD_FILEBOT: ${{ steps.cache.outputs.filebot }}
+          NEW_FILEBOT: ${{ steps.filebot.outputs.version }}
           TEMPLATE_XML: unraid-templates/qbittorrent-filebot/qbittorrent-filebot.xml
         run: |
           python3 .github/scripts/template-changelog.py
@@ -127,5 +163,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add qbittorrent-filebot/qbittorrent-filebot.xml
-          git commit -m "docs(qbittorrent-filebot): changelog for qBittorrent ${{ steps.upstream.outputs.tag }} / libtorrent ${{ steps.upstream.outputs.libtorrent }}"
+          git commit -m "docs(qbittorrent-filebot): changelog for qBittorrent ${{ steps.upstream.outputs.tag }} / libtorrent ${{ steps.upstream.outputs.libtorrent }} / FileBot ${{ steps.filebot.outputs.version }}"
           git push

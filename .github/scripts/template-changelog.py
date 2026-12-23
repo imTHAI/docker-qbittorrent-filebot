@@ -1,7 +1,8 @@
 """Prepend a changelog entry to the unRAID template after a new image is pushed.
 
 Called by build-and-push.yml with OLD_RELEASE / NEW_RELEASE (userdocs tags such as
-release-5.3.1_v2.1.3) and TEMPLATE_XML (path to qbittorrent-filebot.xml)."""
+release-5.3.1_v2.1.3), OLD_FILEBOT / NEW_FILEBOT (versions such as 5.3.1)
+and TEMPLATE_XML (path to qbittorrent-filebot.xml)."""
 
 import datetime, os, pathlib, re, sys
 
@@ -18,6 +19,8 @@ if new_qbt != old_qbt:
     lines.append(f"- Update Qbittorrent to v{new_qbt}")
 if new_lt != old_lt:
     lines.append(f"- Update libtorrent to v{new_lt}")
+if os.environ["NEW_FILEBOT"] != os.environ["OLD_FILEBOT"]:
+    lines.append(f"- Update FileBot to v{os.environ['NEW_FILEBOT']}")
 if not lines:
     sys.exit("Nothing changed between releases, refusing to write an empty entry")
 
